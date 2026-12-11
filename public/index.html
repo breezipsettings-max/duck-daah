@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duck Dash</title>
+<style>
+  :root { --bg:#fff; --fg:#1a1a1a; --muted:#666; --card:#f4f4f5; --accent:#de5833; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#eee; --muted:#999; --card:#1c1c1e; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 1.4rem; margin: 0 0 16px; }
+  .card { background: var(--card); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  button { background: var(--accent); color:#fff; border:0; border-radius:8px; padding:10px 16px; font:inherit; cursor:pointer; }
+  button.ghost { background: transparent; color: var(--muted); }
+  input { width:100%; padding:10px; border-radius:8px; border:1px solid #8884; font:inherit; background:var(--bg); color:var(--fg); margin-bottom:10px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .alias { font-family: ui-monospace,monospace; word-break: break-all; }
+  .mail { padding: 10px 0; border-top: 1px solid #8883; }
+  .mail:first-child { border-top: 0; }
+  .meta { color: var(--muted); font-size: .85rem; }
+  .err { color: #d33; min-height: 1.4em; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <section id="login" class="card" hidden>
+    <h1>Duck Dash</h1>
+    <input id="pw" type="password" placeholder="Password" autocomplete="current-password">
+    <button id="loginBtn">Log in</button>
+    <p class="err" id="loginErr"></p>
+  </section>
+
+  <section id="app" hidden>
+    <div class="row" style="justify-content:space-between">
+      <h1>Duck Dash</h1>
+      <button class="ghost" id="logout">Log out</button>
+    </div>
+
+    <div class="card">
+      <div class="row"><button id="gen">Generate alias</button><span class="err" id="genErr"></span></div>
+      <p class="alias" id="latest"></p>
+      <div id="history" class="meta"></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <strong>DuckDuckGo mail</strong>
+        <button class="ghost" id="refresh">Refresh</button>
+      </div>
+      <p class="err" id="inboxErr"></p>
+      <div id="inbox"></div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (url, opts = {}) => {
+  const r = await fetch(url, { ...opts, headers: { "Content-Type": "application/json" } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+};
+
+async function init() {
+  const { loggedIn } = await api("/api/me");
+  $("login").hidden = loggedIn;
+  $("app").hidden = !loggedIn;
+  if (loggedIn) { renderHistory(); loadInbox(); }
+}
+
+$("loginBtn").onclick = async () => {
+  try { await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("pw").value }) }); $("pw").value = ""; init(); }
+  catch (e) { $("loginErr").textContent = e.message; }
+};
+$("pw").onkeydown = (e) => { if (e.key === "Enter") $("loginBtn").click(); };
+$("logout").onclick = async () => { await api("/api/logout", { method: "POST" }); init(); };
+
+function history() { try { return JSON.parse(localStorage.getItem("aliases") || "[]"); } catch { return []; } }
+function renderHistory() {
+  const h = history();
+  $("latest").textContent = h[0] || "";
+  $("history").textContent = h.slice(1, 8).join("  ·  ");
+}
+$("gen").onclick = async () => {
+  $("genErr").textContent = "";
+  try {
+    const { alias } = await api("/api/generate", { method: "POST" });
+    try { localStorage.setItem("aliases", JSON.stringify([alias, ...history()].slice(0, 30))); } catch {}
+    $("latest").textContent = alias;
+    renderHistory();
+    $("latest").textContent = alias;
+    navigator.clipboard?.writeText(alias).catch(() => {});
+  } catch (e) { $("genErr").textContent = e.message; }
+};
+
+async function loadInbox() {
+  $("inboxErr").textContent = "";
+  $("inbox").textContent = "Loading…";
+  try {
+    const { items } = await api("/api/inbox");
+    $("inbox").textContent = "";
+    if (!items.length) $("inbox").textContent = "No matching mail.";
+    for (const m of items) {
+      const d = document.createElement("div"); d.className = "mail";
+      const s = document.createElement("div"); s.textContent = m.subject || "(no subject)";
+      const meta = document.createElement("div"); meta.className = "meta";
+      meta.textContent = `${m.from || ""} → ${m.to || ""} · ${m.date || ""}`;
+      const sn = document.createElement("div"); sn.className = "meta"; sn.textContent = m.snippet || "";
+      d.append(s, meta, sn); $("inbox").append(d);
+    }
+  } catch (e) { $("inbox").textContent = ""; $("inboxErr").textContent = e.message; }
+}
+$("refresh").onclick = loadInbox;
+init();
+</script>
+</body>
+</html>
