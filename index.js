@@ -5,13 +5,13 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const {
-  ADMIN_PASSWORD, SESSION_SECRET, DDG_TOKEN,
+  ADMIN_PASSWORD, DDG_TOKEN,
   GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN,
   GMAIL_QUERY = "to:duck.com", PORT = 3000,
 } = process.env;
 
-if (!ADMIN_PASSWORD || !SESSION_SECRET) {
-  console.error("Set ADMIN_PASSWORD and SESSION_SECRET.");
+if (!ADMIN_PASSWORD) {
+  console.error("Set ADMIN_PASSWORD.");
   process.exit(1);
 }
 
@@ -22,21 +22,35 @@ app.use(express.json({ limit: "10kb" }));
 // ---------- helpers ----------
 const sha = (s) => crypto.createHash("sha256").update(String(s)).digest();
 const safeEqual = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
-const sign = (v) => crypto.createHmac("sha256", SESSION_SECRET).update(v).digest("hex");
 const SESSION_MS = 7 * 24 * 3600 * 1000;
 
+// Every login gets its own random session ID (32 bytes from the OS's secure random generator),
+// kept only in server memory. IDs are never reused, and a new one is made on every login.
+const sessions = new Map(); // id -> expiry time
 function makeSession() {
-  const exp = String(Date.now() + SESSION_MS);
-  return `${exp}.${sign(exp)}`;
+  let id;
+  do { id = crypto.randomBytes(32).toString("hex"); } while (sessions.has(id));
+  sessions.set(id, Date.now() + SESSION_MS);
+  while (sessions.size > 50) sessions.delete(sessions.keys().next().value); // keep only the newest 50
+  return id;
 }
-function validSession(req) {
+function sessionId(req) {
   const raw = (req.headers.cookie || "").split(";").map((c) => c.trim())
     .find((c) => c.startsWith("session="));
-  if (!raw) return false;
-  const [exp, sig] = decodeURIComponent(raw.slice(8)).split(".");
-  if (!exp || !sig || Number(exp) < Date.now()) return false;
-  return safeEqual(sig, sign(exp));
+  const id = raw ? raw.slice(8) : "";
+  return /^[a-f0-9]{64}$/.test(id) ? id : null;
 }
+function validSession(req) {
+  const id = sessionId(req);
+  const exp = id && sessions.get(id);
+  if (!exp) return false;
+  if (exp < Date.now()) { sessions.delete(id); return false; }
+  return true;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, exp] of sessions) if (exp < now) sessions.delete(id);
+}, 3600 * 1000).unref();
 const requireLogin = (req, res, next) =>
   validSession(req) ? next() : res.status(401).json({ error: "login required" });
 
@@ -61,11 +75,13 @@ app.post("/api/login", limit("login", 8, 15 * 60 * 1000), (req, res) => {
   if (typeof pw !== "string" || !safeEqual(pw, ADMIN_PASSWORD))
     return res.status(401).json({ error: "wrong password" });
   res.setHeader("Set-Cookie",
-    `session=${encodeURIComponent(makeSession())}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
+    `session=${makeSession()}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
   res.json({ ok: true });
 });
 
-app.post("/api/logout", (_req, res) => {
+app.post("/api/logout", (req, res) => {
+  const id = sessionId(req);
+  if (id) sessions.delete(id);
   res.setHeader("Set-Cookie", "session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0");
   res.json({ ok: true });
 });
